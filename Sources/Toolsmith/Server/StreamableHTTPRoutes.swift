@@ -68,7 +68,17 @@ public enum StreamableHTTPRoutes {
                             }
                             continuation.finish()
                         } catch {
-                            continuation.finish(throwing: error)
+                            // The 200 + SSE head is already on the wire, so an
+                            // upstream failure (timeout, child exit) can't become
+                            // an HTTP error. Answer the request in-band with a
+                            // JSON-RPC error and end the stream cleanly.
+                            if !Task.isCancelled,
+                               let payload = Self.errorEvent(for: request.id, error: error) {
+                                continuation.yield(payload)
+                                continuation.finish()
+                            } else {
+                                continuation.finish(throwing: error)
+                            }
                         }
                     }
                     continuation.onTermination = { _ in task.cancel() }
@@ -125,6 +135,23 @@ public enum StreamableHTTPRoutes {
                 body: .stream(body)
             )
         }
+    }
+
+    /// SSE `message` event carrying a JSON-RPC error response for `id`,
+    /// used when the upstream fails after the stream has been opened.
+    static func errorEvent(for id: JSONRPCID, error: Error) -> Data? {
+        let message: String
+        switch error {
+        case ChildSession.Failure.timeout: message = "upstream MCP server did not respond in time"
+        case ChildSession.Failure.childExited: message = "upstream MCP server exited"
+        case ChildSession.Failure.notStarted: message = "upstream MCP server is not running"
+        default: message = "upstream error: \(error)"
+        }
+        let response = JSONRPCMessage.response(
+            JSONRPCResponse(id: id, error: JSONRPCError(code: JSONRPCError.internalError, message: message))
+        )
+        guard let json = try? WireJSON.encoder().encode(response) else { return nil }
+        return Data("event: message\ndata: \(String(decoding: json, as: UTF8.self))\n\n".utf8)
     }
 
     /// Emit an SSE keepalive comment on `continuation` every 15s. Shared by

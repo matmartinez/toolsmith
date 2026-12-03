@@ -312,6 +312,14 @@ public actor ChildSession {
         guard pendingRequests.removeValue(forKey: upstreamId) != nil else { return }
         clearRoutes(for: upstreamId)
         cancelTimeout(upstreamId)
+        // Tell the child to stop working on it (MCP cancellation), so an
+        // abandoned slow call doesn't keep burning upstream resources.
+        sendCancelled(upstreamId, reason: "client disconnected")
+    }
+
+    private func sendCancelled(_ upstreamId: Int64, reason: String) {
+        let params: JSONValue = .object(["requestId": .integer(upstreamId), "reason": .string(reason)])
+        try? enqueue(.notification(JSONRPCNotification(method: mcpCancelledNotificationMethod, params: params)))
     }
 
     private func failRequest(_ upstreamId: Int64, with error: Error) {
@@ -444,6 +452,7 @@ public actor ChildSession {
         timeouts[upstreamId] = nil
         if pendingRequests[upstreamId] != nil {
             failRequest(upstreamId, with: Failure.timeout)
+            sendCancelled(upstreamId, reason: "timed out in toolsmith")
         } else if pendingResponses[upstreamId] != nil {
             failResponse(upstreamId, with: Failure.timeout)
         }
