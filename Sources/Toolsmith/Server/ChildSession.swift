@@ -32,6 +32,13 @@ public actor ChildSession {
         case childExited
     }
 
+    /// Longest single stdout line (one JSON-RPC message) accepted from the
+    /// child. swift-subprocess defaults to 128 KiB and ends the whole run
+    /// when a line exceeds it, but real `tools/list` results and inline
+    /// images are larger than that. Still bounded, so a runaway child
+    /// can't exhaust memory.
+    static let maxMessageBytes = 64 * 1024 * 1024
+
     private let executablePath: String
     private let arguments: [String]
     private let environment: Environment
@@ -168,7 +175,9 @@ public actor ChildSession {
                     // Reader: child stdout → decoded messages → actor.
                     group.addTask {
                         let decoder = WireJSON.decoder()
-                        for try await line in execution.standardOutput.strings() {
+                        for try await line in execution.standardOutput.strings(
+                            bufferingPolicy: .maxLineLength(Self.maxMessageBytes)
+                        ) {
                             if line.isEmpty { continue }
                             if let message = try? decoder.decode(JSONRPCMessage.self, from: Data(line.utf8)) {
                                 await self?.handleIncoming(message)

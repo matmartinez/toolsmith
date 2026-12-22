@@ -74,6 +74,25 @@ struct ChildSessionTests {
         #expect(rc.result == .object(["echoed": .string("gamma")]))
     }
 
+    @Test("Responses larger than 128 KiB are delivered and the child survives")
+    func largeResponse() async throws {
+        let script = kEchoResponder.replacingOccurrences(
+            of: "msg.get('method')", with: "'x' * 1_000_000")
+        let session = ChildSession(
+            executable: URL(fileURLWithPath: "/usr/bin/env"),
+            args: ["python3", "-u", "-c", script]
+        )
+        try await session.start()
+        defer { Task { await session.stop() } }
+
+        for id in Int64(1)...2 {
+            let response = try await finalResponse(await session.request(
+                JSONRPCRequest(id: .number(id), method: "tools/list")
+            ))
+            #expect(response.result == .object(["echoed": .string(String(repeating: "x", count: 1_000_000))]))
+        }
+    }
+
     @Test("request before start finishes with notStarted")
     func requestBeforeStartThrows() async throws {
         let session = makeResponder()
